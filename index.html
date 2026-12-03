@@ -110,6 +110,15 @@ button.panel-head { cursor: pointer; padding-bottom: 10px; }
 .rrow .rtext > div:first-child { color: var(--text); }
 .rrow .rsub { font-size: 12.5px; color: var(--text-3); margin-top: 2px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .rrow .ract { display: flex; gap: 6px; }
+.rrow .rsub a.link { font-weight: 600; font-size: 12.5px; }
+.rgroup + .rgroup { margin-top: 6px; border-top: 1px solid var(--line); }
+.rgroup-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 10px 4px; }
+.rgroup-head h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--text-2); }
+.rgroup-head h3 .num { color: var(--muted); margin-left: 2px; }
+.rgroup-head .hint { font-size: 12.5px; color: var(--text-3); }
+.rgroup-head .spacer { flex: 1; }
+.reason.multi { white-space: normal; display: inline-block; max-width: 100%; }
+.done-head .hint { font-size: 12.5px; font-weight: 400; color: var(--muted); margin-left: 4px; }
 
 /* columns */
 .board-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; margin: 6px 0 22px; }
@@ -305,6 +314,7 @@ a.link:hover { text-decoration: underline; }
 
   var SAVE_DEBOUNCE_MS = 1500;          // batch rapid clicks into one write
   var STALE_DAYS = 21;                  // untouched "new" items move to Review
+  var EXPIRE_DAYS = 30;                 // untouched open items move to Expired (restorable)
   var AGING_DAYS = 7, OLD_DAYS = 14;
   var NUDGE_DAYS = 5;                   // delegated items older than this get a check-in nudge
   var FOCUS_MAX = 7;
@@ -420,6 +430,7 @@ a.link:hover { text-decoration: underline; }
     expanded: {}, panel: {},    // panel[id] = "delegate" | "snooze"
     collapsed: lsGet("collapsed", {}),
     doneOpen: lsGet("doneOpen", false),
+    expiredOpen: false,
     doneAll: false,
     reviewOpen: lsGet("reviewOpen", false),
     f: { q:"", high:false, aging:false, ongoing:false, due:false, snoozed: lsGet("showSnoozed", false) }
@@ -569,8 +580,22 @@ a.link:hover { text-decoration: underline; }
   function isSnoozed(it){ return !!it.snoozeUntil && it.snoozeUntil > todayStr() && it.status !== "done"; }
   function ageOf(it){ return daysSince(it.dateAdded); }
   function untouchedDays(it){ return daysSince(it.touchedAt || it.addedAt || it.dateAdded); }
-  function isStale(it){ return it.status === "new" && !isSnoozed(it) && untouchedDays(it) >= STALE_DAYS; }
-  function inReview(it){ return isActive(it) && !isSnoozed(it) && (!!it.flag || isStale(it)); }
+  // flag kinds written by the morning briefing (or the board's duplicate finder)
+  function flagKind(it){
+    if(!it.flag) return null;
+    if(/^looks done/i.test(it.flag)) return "done";
+    if(/^not a task/i.test(it.flag)) return "notask";
+    return "dupe";
+  }
+  function flagBody(it){ return String(it.flag || "").replace(/^(looks done|not a task|possible duplicate of)\s*:\s*/i, ""); }
+  function hasFutureDue(it){ return !!it.dueDate && daysUntil(it.dueDate) >= 0; }
+  function isExpired(it){ return isActive(it) && !isSnoozed(it) && !it.flag && !hasFutureDue(it) && untouchedDays(it) >= EXPIRE_DAYS; }
+  function isStale(it){ return it.status === "new" && !isSnoozed(it) && !isExpired(it) && untouchedDays(it) >= STALE_DAYS; }
+  function inReview(it){
+    if(isSnoozed(it)) return false;
+    if(it.status === "delegated") return flagKind(it) === "done";
+    return isActive(it) && (!!it.flag || isStale(it));
+  }
   function dueState(it){
     if(!it.dueDate || it.status === "done") return null;
     var n = daysUntil(it.dueDate);
@@ -612,7 +637,7 @@ a.link:hover { text-decoration: underline; }
   function focusList(){
     var out = [];
     store.items.forEach(function(it){
-      if(!isActive(it) || isSnoozed(it) || inReview(it)) return;
+      if(!isActive(it) || isSnoozed(it) || inReview(it) || isExpired(it)) return;
       var score = 0, reasons = [];
       var ds = dueState(it);
       if(ds === "overdue"){ score += 100; reasons.push(["overdue","Overdue"]); }
@@ -720,7 +745,8 @@ a.link:hover { text-decoration: underline; }
 
   function renderStats(){
     var items = store.items;
-    var open = items.filter(isActive), deleg = items.filter(function(i){ return i.status === "delegated"; });
+    var expired = items.filter(isExpired).length;
+    var open = items.filter(function(i){ return isActive(i) && !isExpired(i); }), deleg = items.filter(function(i){ return i.status === "delegated"; });
     var newCount = open.filter(isNew).length;
     var aging = open.filter(function(i){ return !isSnoozed(i) && ageOf(i) >= AGING_DAYS; }).length;
     var dueSoon = items.filter(function(i){ var d = dueState(i); return d === "overdue" || d === "soon"; }).length;
@@ -742,6 +768,7 @@ a.link:hover { text-decoration: underline; }
     h += '<span class="chip-sep"></span>';
     if(aging) h += '<span class="chip minor"><b>' + aging + '</b> aging 7d+</span>';
     if(snoozed) h += '<span class="chip minor"><b>' + snoozed + '</b> snoozed</span>';
+    if(expired) h += '<span class="chip minor" title="Untouched ' + EXPIRE_DAYS + '+ days. Restore them from the Expired section."><b>' + expired + '</b> expired</span>';
     h += '<span class="chip minor"><b>' + addedWeek + '</b> added this week</span>';
     if(avg !== null) h += '<span class="chip minor" title="Average days from added to done, last 30 days"><b>' + avg.toFixed(1) + 'd</b> avg to done</span>';
     $("stats").innerHTML = h;
@@ -766,15 +793,56 @@ a.link:hover { text-decoration: underline; }
   function renderReview(){
     var list = store.items.filter(function(it){ return inReview(it) && matches(it); });
     if(!list.length) return "";
-    var h = '<section class="panel review' + (ui.reviewOpen ? "" : " collapsed") + '"><button class="panel-head" data-act="toggle-review" aria-expanded="' + !!ui.reviewOpen + '"><h2>Review</h2><span class="count">' + list.length + '</span><span class="hint">Untouched ' + STALE_DAYS + '+ days or a possible duplicate. Keep or dismiss each one.</span><span class="spacer"></span><span class="toggle-lbl">' + (ui.reviewOpen ? "Hide" : "Show") + '</span></button>';
-    if(ui.reviewOpen){
-      list.sort(sortActive).forEach(function(it){
-        var reason = it.flag ? '<span class="reason flag" title="' + esc(it.flag) + '">' + esc(it.flag.length > 80 ? it.flag.slice(0, 80) + "…" : it.flag) + '</span>'
-                             : '<span class="reason stale">Untouched ' + untouchedDays(it) + 'd</span>';
+    var groups = { done: [], notask: [], dupe: [], stale: [] };
+    list.sort(sortActive).forEach(function(it){ groups[flagKind(it) || "stale"].push(it); });
+    var parts = [];
+    if(groups.done.length) parts.push(groups.done.length + " look done");
+    if(groups.notask.length) parts.push(groups.notask.length + " not a task");
+    if(groups.dupe.length) parts.push(groups.dupe.length + " possible duplicate" + (groups.dupe.length > 1 ? "s" : ""));
+    if(groups.stale.length) parts.push(groups.stale.length + " untouched " + STALE_DAYS + "+ days");
+    var h = '<section class="panel review' + (ui.reviewOpen ? "" : " collapsed") + '"><button class="panel-head" data-act="toggle-review" aria-expanded="' + !!ui.reviewOpen + '"><h2>Review</h2><span class="count">' + list.length + '</span><span class="hint">' + parts.join(" · ") + '</span><span class="spacer"></span><span class="toggle-lbl">' + (ui.reviewOpen ? "Hide" : "Show") + '</span></button>';
+    if(!ui.reviewOpen) return h + '</section>';
+
+    var GROUPS = [
+      { key:"done",   title:"Looks done", hint:"Activity in the source thread suggests you've handled these.", bulk: groups.done.length > 1 ? btn("bulk-done", "Mark all " + groups.done.length + " done", "primary small") : "" },
+      { key:"notask", title:"Not a task", hint:"Watch items, FYIs or automation output that shouldn't be on your list.", bulk: groups.notask.length > 1 ? btn("bulk-notask", "Remove all " + groups.notask.length, "danger small") : "" },
+      { key:"dupe",   title:"Possible duplicates", hint:"", bulk:"" },
+      { key:"stale",  title:"Untouched " + STALE_DAYS + "+ days", hint:"Keep it, finish it, or let it go. Untouched items expire at " + EXPIRE_DAYS + " days.", bulk:"" }
+    ];
+    GROUPS.forEach(function(g){
+      var items = groups[g.key]; if(!items.length) return;
+      h += '<div class="rgroup"><div class="rgroup-head"><h3>' + esc(g.title) + ' <span class="num">' + items.length + '</span></h3>' + (g.hint ? '<span class="hint">' + esc(g.hint) + '</span>' : '') + '<span class="spacer"></span>' + g.bulk + '</div>';
+      items.forEach(function(it){
+        var reason;
+        if(g.key === "stale") reason = '<span class="reason stale">Untouched ' + untouchedDays(it) + 'd</span>';
+        else {
+          var body = flagBody(it), cls = g.key === "done" ? "ongoing" : g.key === "notask" ? "stale" : "flag";
+          reason = '<span class="reason ' + cls + ' multi" title="' + esc(it.flag) + '">' + (g.key === "dupe" ? "Duplicate of: " : "") + esc(body.length > 90 ? body.slice(0, 90) + "…" : body) + '</span>';
+        }
+        var acts;
+        if(g.key === "done") acts = btn("done", ico("check") + "Mark done", "primary small") + btn("keep", "Not yet", "small");
+        else if(g.key === "notask") acts = btn("dismiss", "Remove", "danger small") + btn("keep", "Keep", "small");
+        else acts = btn("keep", "Keep", "small") + btn("done", "Done", "small") + btn("dismiss", "Dismiss", "danger small");
         h += '<div class="rrow" data-id="' + esc(it.id) + '">';
-        h += '<div class="rtext"><div>' + esc(it.text) + '</div><div class="rsub"><button class="badge p-' + it.priority + '" data-act="prio" title="Click to change priority">' + { high:"High", med:"Med", low:"Low" }[it.priority] + '</button><span>' + SRC_LABEL[it.source] + (it.context ? " · " + esc(it.context) : "") + '</span></div></div>';
-        h += '<div class="rreason">' + reason + '</div><div class="ract">' + btn("keep", "Keep", "small") + btn("done", "Done", "small") + btn("dismiss", "Dismiss", "danger small") + '</div></div>';
+        h += '<div class="rtext"><div>' + esc(it.text) + '</div><div class="rsub"><button class="badge p-' + it.priority + '" data-act="prio" title="Click to change priority">' + { high:"High", med:"Med", low:"Low" }[it.priority] + '</button>' + (it.status === "delegated" ? '<span class="deleg">→ ' + esc(it.delegatedTo || "") + '</span>' : '') + '<span>' + SRC_LABEL[it.source] + (it.context ? " · " + esc(it.context) : "") + '</span>' + (it.link ? '<a class="link" href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer">Source ↗</a>' : '') + '</div></div>';
+        h += '<div class="rreason">' + reason + '</div><div class="ract">' + acts + '</div></div>';
       });
+      h += '</div>';
+    });
+    return h + '</section>';
+  }
+
+  function renderExpired(){
+    var list = store.items.filter(function(it){ return isExpired(it) && matches(it); }).sort(function(a, b){ return untouchedDays(b) - untouchedDays(a); });
+    if(!list.length) return "";
+    var h = '<section><button class="done-head' + (ui.expiredOpen ? "" : " closed") + '" data-act="toggle-expired" aria-expanded="' + !!ui.expiredOpen + '"><span class="caret">' + ico("caret") + '</span><h2>Expired · ' + list.length + '</h2><span class="hint">Untouched ' + EXPIRE_DAYS + '+ days. Restore anything that still matters.</span></button>';
+    if(ui.expiredOpen){
+      h += '<div class="panel">';
+      list.forEach(function(it){
+        h += '<div class="rrow" data-id="' + esc(it.id) + '"><div class="rtext"><div>' + esc(it.text) + '</div><div class="rsub"><span>' + SRC_LABEL[it.source] + (it.context ? " · " + esc(it.context) : "") + '</span>' + (it.link ? '<a class="link" href="' + esc(it.link) + '" target="_blank" rel="noopener noreferrer">Source ↗</a>' : '') + '</div></div>';
+        h += '<div class="rreason"><span class="reason stale">Untouched ' + untouchedDays(it) + 'd</span></div><div class="ract">' + btn("restore", "Restore", "small") + btn("done", "Done", "small") + btn("dismiss", "Remove", "danger small") + '</div></div>';
+      });
+      h += '</div>';
     }
     return h + '</section>';
   }
@@ -783,8 +851,8 @@ a.link:hover { text-decoration: underline; }
     var h = '<div class="board-cols">';
     SOURCES.forEach(function(s){
       var mine = store.items.filter(function(it){ return it.source === s.key; });
-      var act = mine.filter(function(it){ return isActive(it) && !isSnoozed(it) && !inReview(it) && matches(it); }).sort(sortActive);
-      var dlg = mine.filter(function(it){ return it.status === "delegated" && !isSnoozed(it) && matches(it); }).sort(sortDeleg);
+      var act = mine.filter(function(it){ return isActive(it) && !isSnoozed(it) && !inReview(it) && !isExpired(it) && matches(it); }).sort(sortActive);
+      var dlg = mine.filter(function(it){ return it.status === "delegated" && !isSnoozed(it) && !inReview(it) && matches(it); }).sort(sortDeleg);
       var snz = mine.filter(function(it){ return isSnoozed(it) && matches(it); }).sort(sortActive);
       var agingN = act.filter(function(it){ return ageOf(it) >= AGING_DAYS; }).length;
       var collapsed = !!ui.collapsed[s.key];
@@ -844,7 +912,7 @@ a.link:hover { text-decoration: underline; }
     computeNewKey();
     var keep = captureFocus();
     renderSub(); renderStats(); showStatus();
-    $("board").innerHTML = renderFocus() + renderReview() + renderColumns() + renderDone();
+    $("board").innerHTML = renderFocus() + renderReview() + renderColumns() + renderExpired() + renderDone();
     restoreFocus(keep);
     var tgs = document.querySelectorAll("[data-tog]");
     for(var i=0;i<tgs.length;i++){ var k = tgs[i].getAttribute("data-tog"), on = !!ui.f[k]; tgs[i].classList.toggle("on", on); tgs[i].setAttribute("aria-pressed", on); }
@@ -854,6 +922,20 @@ a.link:hover { text-decoration: underline; }
   // =====================================================================
   // ACTIONS
   // =====================================================================
+  function bulkReview(kind){
+    var items = store.items.filter(function(it){ return inReview(it) && flagKind(it) === kind && matches(it); });
+    if(!items.length) return;
+    var copies = items.map(clone), now = nowIso(), today = todayStr();
+    if(kind === "done"){
+      commit(items.map(function(it){ return { t:"patch", id:it.id, f:{ status:"done", dateDone:today, flag:null, touchedAt:now } }; }));
+      offerUndo(items.length + " marked done", function(){ commit(copies.map(function(c){ return { t:"patch", id:c.id, f:{ status:c.status, dateDone:c.dateDone, flag:c.flag, touchedAt:c.touchedAt } }; })); });
+    } else {
+      items.forEach(function(it){ delete ui.expanded[it.id]; });
+      commit(items.map(function(it){ return { t:"remove", id:it.id }; }));
+      offerUndo(items.length + " removed", function(){ commit(copies.map(function(c){ return { t:"add", item:c }; })); });
+    }
+  }
+
   function gotoCard(id){
     var it = byId(id); if(!it) return;
     ui.expanded[id] = true; ui.collapsed[it.source] = false; lsSet("collapsed", ui.collapsed);
@@ -945,6 +1027,8 @@ a.link:hover { text-decoration: underline; }
     // global (not item-bound)
     if(act === "undo"){ var fn = undoFn; undoFn = null; $("toast").classList.add("hidden"); if(fn) fn(); return; }
     if(act === "retry"){ saveError = null; flush(); return; }
+    if(act === "toggle-expired"){ ui.expiredOpen = !ui.expiredOpen; render(); return; }
+    if(act === "bulk-done" || act === "bulk-notask"){ bulkReview(act === "bulk-done" ? "done" : "notask"); return; }
     if(act === "toggle-done"){ ui.doneOpen = !ui.doneOpen; lsSet("doneOpen", ui.doneOpen); render(); return; }
     if(act === "done-all"){ ui.doneAll = true; render(); return; }
     if(act === "toggle-review"){ ui.reviewOpen = !ui.reviewOpen; lsSet("reviewOpen", ui.reviewOpen); render(); return; }
@@ -987,6 +1071,7 @@ a.link:hover { text-decoration: underline; }
       case "panel-close": delete ui.panel[id]; render(); break;
       case "due-clear": patch(id, { dueDate:null }); break;
       case "keep":      patch(id, { flag:null }); toast("Kept. It's back in its column."); break;
+      case "restore":   patch(id, {}); toast("Restored. It's back in its column."); break;
       case "dismiss":   removeItem(id, "Dismissed"); break;
       case "remove":    removeItem(id, "Removed"); break;
     }
