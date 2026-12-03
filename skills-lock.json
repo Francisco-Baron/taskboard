@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "oil-ui": {
+      "commit": "3f16d8846e82415d2ea071e80a5cc5104ef0c682",
+      "computedHash": "4ccdda214e2339c9d99a954533086addcd48da7fd50aa1ff9290ab3fdf8d021c",
+      "skillPath": "SKILL.md",
+      "source": "oil-oil/oil-ui",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
